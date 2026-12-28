@@ -61,8 +61,9 @@ function mockExtractFromText(rawText) {
   };
 }
 
-async function callAnthropic(rawText, { apiKey, model }) {
-  const response = await fetch('https://api.anthropic.com/v1/messages', {
+async function callAnthropic(rawText, { apiKey, model, baseUrl }) {
+  const endpoint = `${(baseUrl || process.env.ANTHROPIC_BASE_URL || 'https://api.anthropic.com').replace(/\/$/, '')}/v1/messages`;
+  const response = await fetch(endpoint, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -88,8 +89,9 @@ async function callAnthropic(rawText, { apiKey, model }) {
   return extractJsonText(textBlock);
 }
 
-async function callOpenAI(rawText, { apiKey, model }) {
-  const response = await fetch('https://api.openai.com/v1/chat/completions', {
+async function callOpenAI(rawText, { apiKey, model, baseUrl }) {
+  const endpoint = `${(baseUrl || process.env.OPENAI_BASE_URL || 'https://api.openai.com').replace(/\/$/, '')}/v1/chat/completions`;
+  const response = await fetch(endpoint, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -123,7 +125,11 @@ export async function extractOrderDocument(rawText, config = {}) {
     if (!apiKey) throw new Error('ANTHROPIC_API_KEY is required when AI_PROVIDER=anthropic.');
     return {
       provider: 'anthropic',
-      payload: await callAnthropic(rawText, { apiKey, model: config.model || process.env.ANTHROPIC_MODEL }),
+      payload: await callAnthropic(rawText, {
+        apiKey,
+        model: config.model || process.env.ANTHROPIC_MODEL,
+        baseUrl: config.baseUrl,
+      }),
     };
   }
 
@@ -132,7 +138,11 @@ export async function extractOrderDocument(rawText, config = {}) {
     if (!apiKey) throw new Error('OPENAI_API_KEY is required when AI_PROVIDER=openai.');
     return {
       provider: 'openai',
-      payload: await callOpenAI(rawText, { apiKey, model: config.model || process.env.OPENAI_MODEL }),
+      payload: await callOpenAI(rawText, {
+        apiKey,
+        model: config.model || process.env.OPENAI_MODEL,
+        baseUrl: config.baseUrl,
+      }),
     };
   }
 
