@@ -1,0 +1,14 @@
+{
+  "name": "pdf-order-ai-pipeline-n8n",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Production-grade PDF & Email order ingestion pipeline using n8n, Docker, PostgreSQL, and Claude/OpenAI structured extraction with schema validation, idempotency, retries, and dead-letter alerts.",
+  "scripts": {
+    "demo": "node src/demo.mjs",
+    "test": "node --test test/*.test.mjs"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}

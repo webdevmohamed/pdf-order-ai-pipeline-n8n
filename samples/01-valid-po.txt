@@ -1,0 +1,15 @@
+PURCHASE ORDER (SYNTHETIC DEMO DOCUMENT)
+PO_NUMBER: PO-2026-8841
+SUPPLIER: Northwind Industrial Supply S.L.
+CUSTOMER: Iberian Retail Ops Demo Ltd.
+ISSUE_DATE: 2026-12-18
+CURRENCY: EUR
+OCR_CONFIDENCE: 0.97
+
+LINE ITEMS:
+- NW-4401 | Industrial Barcode Scanner USB-C | qty=4 | unit=145.00 | total=580.00
+- NW-8820 | Thermal Label Roll 100x150mm (Box 12) | qty=10 | unit=32.50 | total=325.00
+
+SUBTOTAL: 905.00
+TAX: 190.05
+TOTAL: 1095.05

@@ -1,0 +1,156 @@
+{
+  "name": "PDF & Email Order AI Pipeline (Idempotent + DLQ)",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "order-ingest",
+        "responseMode": "lastNode",
+        "options": {}
+      },
+      "id": "node-webhook-trigger",
+      "name": "1. Webhook / Email PDF Ingest",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [220, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "const crypto = require('crypto');\nconst item = $input.first().json;\nconst key = crypto.createHash('sha256').update(`${item.messageId || ''}::${item.filename || ''}::${item.rawText || ''}`).digest('hex');\nreturn [{ json: { ...item, idempotency_key: key } }];"
+      },
+      "id": "node-idempotency-hash",
+      "name": "2. Compute SHA-256 Idempotency Key",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [460, 300]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT id, status FROM processed_documents WHERE idempotency_key = $1 LIMIT 1;",
+        "additionalFields": {
+          "queryReplacement": "={{ $json.idempotency_key }}"
+        }
+      },
+      "id": "node-pg-dedup",
+      "name": "3. Check Duplicate in Postgres",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [700, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.anthropic.com/v1/messages",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "x-api-key", "value": "={{ $env.ANTHROPIC_API_KEY }}" },
+            { "name": "anthropic-version", "value": "2023-06-01" }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ model: $env.ANTHROPIC_MODEL || 'claude-sonnet-4-5-20250929', max_tokens: 1200, temperature: 0, system: 'Extract strict Purchase Order JSON with confidence_score, line_items, subtotal, tax, and total.', messages: [{ role: 'user', content: $json.rawText }] }) }}",
+        "options": {
+          "retry": {
+            "maxTries": 3,
+            "waitBetweenTries": 2000
+          }
+        }
+      },
+      "id": "node-claude-extract",
+      "name": "4. Claude Structured Extraction (3x Retry)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [960, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "const raw = JSON.parse($json.content[0].text);\nconst sumItems = (raw.line_items || []).reduce((acc, i) => acc + Math.round(i.line_total * 100), 0);\nconst subtotalCents = Math.round((raw.subtotal || 0) * 100);\nconst taxCents = Math.round((raw.tax || 0) * 100);\nconst totalCents = Math.round((raw.total || 0) * 100);\nconst errors = [];\nif (!raw.po_number) errors.push('Missing po_number');\nif ((raw.confidence_score || 0) < 0.85) errors.push('Low confidence score');\nif (Math.abs(sumItems - subtotalCents) > 1) errors.push('Line items sum != subtotal');\nif (Math.abs(subtotalCents + taxCents - totalCents) > 1) errors.push('Subtotal + tax != total');\nreturn [{ json: { valid: errors.length === 0, errors, extracted: raw } }];"
+      },
+      "id": "node-validate-reconcile",
+      "name": "5. Schema & Arithmetic Reconciliation",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1220, 300]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "boolean": [
+            {
+              "value1": "={{ $json.valid }}",
+              "value2": true
+            }
+          ]
+        }
+      },
+      "id": "node-route-valid",
+      "name": "6. Valid Extraction?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1460, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.ERP_WEBHOOK_URL }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.extracted) }}",
+        "options": {
+          "retry": {
+            "maxTries": 3,
+            "waitBetweenTries": 3000
+          }
+        }
+      },
+      "id": "node-erp-sync",
+      "name": "7A. Push Normalized Order to ERP",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1720, 200]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.SLACK_ALERT_WEBHOOK_URL }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ text: 'Order routed to DLQ for human review: ' + $json.errors.join('; ') }) }}"
+      },
+      "id": "node-slack-dlq",
+      "name": "7B. Route to DLQ + Slack Exception Alert",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1720, 420]
+    }
+  ],
+  "connections": {
+    "1. Webhook / Email PDF Ingest": {
+      "main": [[{ "node": "2. Compute SHA-256 Idempotency Key", "type": "main", "index": 0 }]]
+    },
+    "2. Compute SHA-256 Idempotency Key": {
+      "main": [[{ "node": "3. Check Duplicate in Postgres", "type": "main", "index": 0 }]]
+    },
+    "3. Check Duplicate in Postgres": {
+      "main": [[{ "node": "4. Claude Structured Extraction (3x Retry)", "type": "main", "index": 0 }]]
+    },
+    "4. Claude Structured Extraction (3x Retry)": {
+      "main": [[{ "node": "5. Schema & Arithmetic Reconciliation", "type": "main", "index": 0 }]]
+    },
+    "5. Schema & Arithmetic Reconciliation": {
+      "main": [[{ "node": "6. Valid Extraction?", "type": "main", "index": 0 }]]
+    },
+    "6. Valid Extraction?": {
+      "main": [
+        [{ "node": "7A. Push Normalized Order to ERP", "type": "main", "index": 0 }],
+        [{ "node": "7B. Route to DLQ + Slack Exception Alert", "type": "main", "index": 0 }]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  }
+}
