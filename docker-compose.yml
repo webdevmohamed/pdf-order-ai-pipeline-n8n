@@ -17,11 +17,35 @@ services:
     networks:
       - pipeline_internal
 
+  validator-worker:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${WORKER_PORT:-3001}:3001"
+    environment:
+      PORT: 3001
+      AI_PROVIDER: ${AI_PROVIDER:-mock}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      ANTHROPIC_MODEL: ${ANTHROPIC_MODEL:-claude-sonnet-4-5-20250929}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      OPENAI_MODEL: ${OPENAI_MODEL:-gpt-4.1-mini}
+      ERP_WEBHOOK_URL: ${ERP_WEBHOOK_URL:-}
+      ERP_API_TOKEN: ${ERP_API_TOKEN:-}
+      SLACK_ALERT_WEBHOOK_URL: ${SLACK_ALERT_WEBHOOK_URL:-}
+      MIN_CONFIDENCE_THRESHOLD: ${MIN_CONFIDENCE_THRESHOLD:-0.85}
+      MAX_RETRIES: ${MAX_RETRIES:-3}
+    networks:
+      - pipeline_internal
+
   n8n:
     image: n8nio/n8n:1.85.4
     restart: unless-stopped
     depends_on:
       postgres:
+        condition: service_healthy
+      validator-worker:
         condition: service_healthy
     ports:
       - "127.0.0.1:${N8N_PORT:-5678}:5678"
@@ -40,26 +64,10 @@ services:
       EXECUTIONS_DATA_PRUNE: "true"
       EXECUTIONS_DATA_MAX_AGE: 336
       N8N_METRICS: "true"
+      WORKER_BASE_URL: http://validator-worker:3001
     volumes:
       - n8n_data:/home/node/.n8n
       - ./workflows:/home/node/workflows:ro
-    networks:
-      - pipeline_internal
-
-  validator-worker:
-    build:
-      context: .
-      dockerfile: Dockerfile
-    restart: unless-stopped
-    depends_on:
-      postgres:
-        condition: service_healthy
-    environment:
-      AI_PROVIDER: ${AI_PROVIDER:-mock}
-      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
-      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
-      MIN_CONFIDENCE_THRESHOLD: ${MIN_CONFIDENCE_THRESHOLD:-0.85}
-      SLACK_ALERT_WEBHOOK_URL: ${SLACK_ALERT_WEBHOOK_URL:-}
     networks:
       - pipeline_internal
 

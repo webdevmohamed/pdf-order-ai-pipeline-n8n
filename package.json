@@ -3,9 +3,11 @@
   "version": "1.0.0",
   "private": true,
   "type": "module",
-  "description": "Production-grade PDF & Email order ingestion pipeline using n8n, Docker, PostgreSQL, and Claude/OpenAI structured extraction with schema validation, idempotency, retries, and dead-letter alerts.",
+  "description": "Self-hosted n8n + Node.js pipeline for extracting B2B purchase orders from PDFs with schema validation, cent-level math checks, SHA-256 idempotency, retries, and DLQ alerts.",
   "scripts": {
+    "start": "node src/server.mjs",
     "demo": "node src/demo.mjs",
+    "generate-samples": "node src/generate-samples.mjs",
     "test": "node --test test/*.test.mjs"
   },
   "engines": {

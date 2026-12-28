@@ -5,17 +5,27 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { validateOrderPayload } from '../src/schema.mjs';
 import { OrderPipeline } from '../src/pipeline.mjs';
+import { buildTextPdf, extractTextFromPdfBuffer } from '../src/pdf.mjs';
+import { createWorkerServer } from '../src/server.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const sample = (name) => fs.readFileSync(path.join(__dirname, '..', 'samples', name), 'utf8');
+const samplePdf = (name) => fs.readFileSync(path.join(__dirname, '..', 'samples', name));
 
-test('accepts and normalizes a valid B2B purchase order', async () => {
+test('extracts text from real PDF 1.4 fixture buffers', () => {
+  const buf = samplePdf('01-valid-po.pdf');
+  assert.equal(buf.subarray(0, 5).toString('latin1'), '%PDF-');
+  const text = extractTextFromPdfBuffer(buf);
+  assert.ok(text.includes('PO_NUMBER: PO-2026-8841'));
+  assert.ok(text.includes('TOTAL: 1095.05'));
+});
+
+test('accepts and normalizes a valid PDF purchase order', async () => {
   const pipeline = new OrderPipeline();
   const res = await pipeline.ingest({
     messageId: 'm-1',
     senderEmail: 'buyer@demo.example',
-    filename: '01-valid-po.txt',
-    content: sample('01-valid-po.txt'),
+    filename: '01-valid-po.pdf',
+    content: samplePdf('01-valid-po.pdf'),
   });
 
   assert.equal(res.status, 'processed');
@@ -25,13 +35,13 @@ test('accepts and normalizes a valid B2B purchase order', async () => {
   assert.equal(res.order.line_items.length, 2);
 });
 
-test('deduplicates re-forwarded orders via SHA-256 idempotency key', async () => {
+test('deduplicates re-forwarded PDFs via SHA-256 idempotency key', async () => {
   const pipeline = new OrderPipeline();
   const doc = {
     messageId: 'm-dup',
     senderEmail: 'buyer@demo.example',
-    filename: '01-valid-po.txt',
-    content: sample('01-valid-po.txt'),
+    filename: '01-valid-po.pdf',
+    content: samplePdf('01-valid-po.pdf'),
   };
 
   const first = await pipeline.ingest(doc);
@@ -42,13 +52,13 @@ test('deduplicates re-forwarded orders via SHA-256 idempotency key', async () =>
   assert.equal(pipeline.orders.length, 1);
 });
 
-test('rejects LLM arithmetic mismatch and routes to DLQ + Slack alert', async () => {
+test('rejects arithmetic mismatch and routes to DLQ + Slack alert', async () => {
   const pipeline = new OrderPipeline();
   const res = await pipeline.ingest({
     messageId: 'm-math',
     senderEmail: 'orders@demo.example',
-    filename: '02-math-mismatch-po.txt',
-    content: sample('02-math-mismatch-po.txt'),
+    filename: '02-math-mismatch-po.pdf',
+    content: samplePdf('02-math-mismatch-po.pdf'),
   });
 
   assert.equal(res.status, 'review_required');
@@ -58,13 +68,13 @@ test('rejects LLM arithmetic mismatch and routes to DLQ + Slack alert', async ()
   assert.equal(pipeline.alerts.length, 1);
 });
 
-test('routes low-confidence scans to human review instead of auto-syncing', async () => {
+test('routes low-confidence scans to human review', async () => {
   const pipeline = new OrderPipeline({ minConfidence: 0.85 });
   const res = await pipeline.ingest({
     messageId: 'm-low',
     senderEmail: 'warehouse@demo.example',
-    filename: '03-low-confidence-po.txt',
-    content: sample('03-low-confidence-po.txt'),
+    filename: '03-low-confidence-po.pdf',
+    content: samplePdf('03-low-confidence-po.pdf'),
   });
 
   assert.equal(res.status, 'review_required');
@@ -72,7 +82,7 @@ test('routes low-confidence scans to human review instead of auto-syncing', asyn
   assert.equal(pipeline.dlq.length, 1);
 });
 
-test('retries transient AI provider failures with exponential backoff before succeeding', async () => {
+test('retries transient AI provider errors with backoff before succeeding', async () => {
   let attempts = 0;
   const flakyExtractor = async () => {
     attempts++;
@@ -120,4 +130,64 @@ test('schema validator rejects unsupported currencies and negative quantities', 
 
   assert.equal(result.valid, false);
   assert.ok(result.errors.length >= 3);
+});
+
+test('worker HTTP server handles /health, base64 PDF /ingest, duplicates, and /dlq', async () => {
+  const server = createWorkerServer(new OrderPipeline());
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  try {
+    const health = await fetch(`${baseUrl}/health`).then((r) => r.json());
+    assert.equal(health.ok, true);
+
+    const pdfBase64 = samplePdf('01-valid-po.pdf').toString('base64');
+    const firstRes = await fetch(`${baseUrl}/ingest`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        messageId: 'http-1',
+        senderEmail: 'ops@demo.example',
+        filename: '01-valid-po.pdf',
+        pdfBase64,
+      }),
+    });
+    assert.equal(firstRes.status, 200);
+    const firstBody = await firstRes.json();
+    assert.equal(firstBody.status, 'processed');
+    assert.equal(firstBody.order.po_number, 'PO-2026-8841');
+
+    const dupBody = await fetch(`${baseUrl}/ingest`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        messageId: 'http-1',
+        senderEmail: 'ops@demo.example',
+        filename: '01-valid-po.pdf',
+        pdfBase64,
+      }),
+    }).then((r) => r.json());
+    assert.equal(dupBody.status, 'duplicate_skipped');
+
+    const badRes = await fetch(`${baseUrl}/ingest`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        messageId: 'http-2',
+        filename: '02-math-mismatch-po.pdf',
+        pdfBase64: samplePdf('02-math-mismatch-po.pdf').toString('base64'),
+      }),
+    });
+    assert.equal(badRes.status, 202);
+
+    const dlq = await fetch(`${baseUrl}/dlq`).then((r) => r.json());
+    assert.equal(dlq.count, 1);
+
+    // Ensure generated PDF round-trip works
+    const customPdf = buildTextPdf(['LINE 1', 'LINE 2']);
+    assert.equal(extractTextFromPdfBuffer(customPdf), 'LINE 1\nLINE 2');
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
 });

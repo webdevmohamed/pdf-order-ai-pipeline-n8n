@@ -1,20 +1,12 @@
-# PDF & Email Order AI Pipeline (Self-Hosted n8n + Validation Worker)
+# PDF & Email Order AI Pipeline (n8n + Node.js Worker)
 
-A production-ready reference architecture for automating B2B purchase order and invoice ingestion from email/PDFs into an ERP or CRM using **self-hosted n8n**, **Docker Compose**, **PostgreSQL**, and **Claude / OpenAI structured extraction**.
+Reference implementation for automating B2B purchase order and invoice intake from PDF attachments into an ERP/CRM using self-hosted **n8n**, **Docker Compose**, **PostgreSQL**, and **Claude / OpenAI** structured JSON extraction.
 
-Designed to eliminate manual order entry (**-90% manual workload** in production deployments) and replace fragile, high-cost Zapier/Make task tiers without risking silent LLM hallucinations inside your accounting or ERP system.
-
----
-
-## Why Most AI Document Automations Fail in Production
-
-Naive Zapier/n8n prototypes pipe raw PDF text into an LLM and push the JSON straight into an ERP. In real operations, that breaks in four predictable ways:
-1. **Duplicate emails create duplicate orders** when suppliers re-send or CC multiple addresses.
-2. **LLM math hallucinations** slip past syntax-only JSON parsing (e.g., line items sum to `440.00`, extracted total says `580.00`).
-3. **Blurry scans silently corrupt records** instead of stopping for human review.
-4. **Transient 429/5xx API errors drop orders** when there is no exponential backoff or Dead-Letter Queue (DLQ).
-
-This repository implements the defensive production pattern that prevents all four.
+Built around four checks that usually break naive Zapier/Make automations:
+1. **SHA-256 idempotency**: re-forwarded emails or webhook retries do not create duplicate ERP orders.
+2. **Cent-level math reconciliation**: verifies every line item (`quantity * unit_price`), `subtotal`, `tax`, and `total` in integer cents so LLM math errors never reach the ERP.
+3. **Confidence threshold**: blurry or partial scans below `0.85` route to human review instead of auto-syncing.
+4. **Retries + Dead-Letter Queue (DLQ)**: transient 429/5xx API failures retry with exponential backoff; unresolved records go to the DLQ and trigger a Slack alert.
 
 ---
 
@@ -22,105 +14,88 @@ This repository implements the defensive production pattern that prevents all fo
 
 ```mermaid
 flowchart LR
-    A["Email / Webhook PDF Ingest"] --> B["SHA-256 Idempotency Check (PostgreSQL)"]
-    B -->|Duplicate| C["Skip Safely + Audit Log"]
-    B -->|New Document| D["AI Extraction (Claude / OpenAI · 3x Backoff)"]
-    D -->|Provider Error| G["Dead-Letter Queue + Slack Alert"]
-    D --> E["Strict Schema & Arithmetic Reconciliation"]
-    E -->|Valid & Confidence >= 0.85| F["Push Normalized Order to ERP/CRM"]
-    E -->|Math Mismatch or Low Confidence| G
+    A["Email / Webhook PDF Ingest"] --> B["SHA-256 Idempotency Key"]
+    B --> C["Postgres Dedup Lookup"]
+    C -->|Already processed| D["Return 200 duplicate_skipped"]
+    C -->|New document| E["Validator Worker (/ingest)"]
+    E --> F["PDF Text Decode + AI Extract (3x Retry)"]
+    F --> G["Schema & Cent-Level Math Check"]
+    G -->|Valid & Confidence >= 0.85| H["Persist Order + Sync ERP"]
+    G -->|Mismatch or Low Confidence| I["Persist in DLQ + Slack Alert"]
 ```
 
 ---
 
-## Quickstart (Zero-Install Local Demo & Tests)
+## Quickstart (Local Demo, Worker & Tests)
 
-Requires **Node.js 20+**. Runs offline in deterministic `mock` mode by default so you can inspect the full pipeline behavior without spending API tokens.
+Requires **Node.js 20+**. Uses zero external npm dependencies and runs in deterministic `mock` mode by default so you can run the full pipeline locally without spending API credits.
 
 ```bash
-# 1. Run the 4-scenario live demo (valid PO, duplicate, math mismatch, low confidence)
+# Run the 4-case demo against the real PDF fixtures in samples/
 npm run demo
 
-# 2. Run the automated test suite (idempotency, schema/math guard, retries, DLQ alerts)
+# Run unit + HTTP integration tests (node:test)
 npm test
+
+# Start the HTTP validator worker locally on port 3001
+npm start
 ```
 
-### Sample Demo Output
+### Example Worker Endpoints (`npm start`)
 
-```text
-=== PDF & Email Order AI Pipeline (n8n + Validation Worker) ===
-
-[1. Clean B2B Purchase Order (PDF Attachment)]
-  Status : PROCESSED
-  ERP ID : ERP-PO-2026-8841
-  Order  : PO-2026-8841 · Northwind Industrial Supply S.L. → Iberian Retail Ops Demo Ltd. · 1095.05 EUR (2 items)
-
-[2. Duplicate Email Forward (Idempotency Check)]
-  Status : DUPLICATE_SKIPPED
-  Action : Ignored safely (already synced as ERP-PO-2026-8841)
-
-[3. Corrupted Total / LLM Math Mismatch (Hallucination Guard)]
-  Status : REVIEW_REQUIRED
-  Routed : Dead-Letter Queue + Slack Alert queued
-    - Total mismatch: subtotal (440.00) + tax (92.40) = 532.40, but extracted total is 580.00.
-
-[4. Blurry Scan Below Confidence Threshold (Human-in-the-Loop)]
-  Status : REVIEW_REQUIRED
-  Routed : Dead-Letter Queue + Slack Alert queued
-    - Confidence score 0.68 is below threshold 0.85 (requires human review).
-```
+- `GET /health` - service status and processed/DLQ counters
+- `POST /ingest` - accepts `{ messageId, senderEmail, filename, pdfBase64 | rawText }`
+- `GET /orders` - list normalized orders synced in memory
+- `GET /dlq` - list rejected orders awaiting human review
 
 ---
 
-## Self-Hosted Docker Deployment (n8n + PostgreSQL)
+## Self-Hosted Docker Stack (n8n + PostgreSQL + Worker)
 
 ```bash
 cp .env.example .env
-# Edit .env with your ANTHROPIC_API_KEY or OPENAI_API_KEY and ERP_WEBHOOK_URL
+# Set AI_PROVIDER=anthropic (or openai), your API key, and ERP/Slack webhook URLs
 
 docker compose up -d
 ```
 
 1. Open n8n at `http://localhost:5678`.
 2. Import [`workflows/pdf-order-ai-pipeline.json`](./workflows/pdf-order-ai-pipeline.json).
-3. PostgreSQL automatically initializes [`db/init.sql`](./db/init.sql) with `processed_documents`, `order_extractions`, and `dead_letter_queue`.
+3. PostgreSQL automatically initializes [`db/init.sql`](./db/init.sql) (`processed_documents`, `order_extractions`, `dead_letter_queue`).
 
 ---
 
-## Repository Structure
+## Project Layout
 
 ```text
 pdf-order-ai-pipeline-n8n/
-├── docker-compose.yml                # Self-hosted n8n + PostgreSQL 16 + validation worker
-├── Dockerfile                        # Non-root Node 22 worker container
-├── .env.example                      # Safe environment configuration template
-├── db/
-│   └── init.sql                      # Audit, idempotency, and DLQ tables (PostgreSQL)
-├── workflows/
-│   └── pdf-order-ai-pipeline.json    # Importable n8n workflow with retry & DLQ routing
-├── src/
-│   ├── schema.mjs                    # Strict JSON schema + cent-level arithmetic validation
-│   ├── extractor.mjs                 # Anthropic Claude, OpenAI, and offline mock adapters
-│   ├── pipeline.mjs                  # Idempotency, exponential backoff retries, DLQ & Slack alerts
-│   └── demo.mjs                      # 4-case runnable demonstration
-├── samples/                          # 100% synthetic B2B order fixtures (zero client data)
-└── test/
-    └── pipeline.test.mjs             # Automated unit tests (node:test)
+|-- docker-compose.yml              # n8n + PostgreSQL 16 + validator-worker with healthchecks
+|-- Dockerfile                      # Non-root Node 22 container running src/server.mjs
+|-- .env.example                    # Configuration template
+|-- db/
+|   `-- init.sql                    # PostgreSQL schema for audit, orders, and DLQ
+|-- workflows/
+|   `-- pdf-order-ai-pipeline.json  # Importable n8n workflow (dedup -> worker -> Postgres/DLQ)
+|-- src/
+|   |-- pdf.mjs                     # PDF 1.4 builder and uncompressed text-stream extractor
+|   |-- schema.mjs                  # Strict JSON schema + cent-level arithmetic validation
+|   |-- extractor.mjs               # Anthropic Claude, OpenAI, and offline mock adapters
+|   |-- pipeline.mjs                # Idempotency, backoff retries, ERP sync, DLQ & Slack alerts
+|   |-- server.mjs                  # HTTP worker service (/health, /ingest, /orders, /dlq)
+|   |-- demo.mjs                    # 4-case CLI demo using real PDF samples
+|   `-- generate-samples.mjs        # Regenerates the synthetic PDF fixtures
+|-- samples/                        # 3 synthetic PDF 1.4 purchase orders (no real client data)
+`-- test/
+    `-- pipeline.test.mjs           # Unit and HTTP server integration tests
 ```
 
----
+### Scope & Limitations
 
-## Production Hardening Included
-
-* **Exact cent-level math reconciliation:** Every line item (`quantity × unit_price`), `subtotal`, `tax`, and `total` is checked in integer cents to eliminate floating-point drift and LLM arithmetic errors.
-* **SHA-256 idempotency:** Re-forwarded emails or webhook retries never duplicate ERP orders.
-* **Dead-Letter Queue + Slack Block Kit alerts:** Exceptions carry structured reasons so ops teams fix only the ~5% edge cases.
-* **Zero Zapier task lock-in:** Self-hosted Docker stack runs comfortably on a $10–$20/mo VPS.
+- The built-in `src/pdf.mjs` reader handles standard uncompressed PDF text streams directly with zero dependencies. For scanned image PDFs or FlateDecode-compressed supplier PDFs in production, run `pdftotext` or an OCR pre-step in n8n before passing `rawText` to `/ingest`.
+- Standalone `npm start` keeps state in memory for quick local runs; in Docker, n8n persists audit records and DLQ entries to PostgreSQL via `db/init.sql`.
 
 ---
 
-## Built By
+## Author
 
-**Mohamed** — Senior Full Stack & AI Automation Engineer (Laravel, Vue/Nuxt, Node.js, Docker, n8n, Claude/OpenAI).  
-Need to migrate off expensive Zapier workflows or automate PDF/email order intake into your ERP?  
-Portfolio: [moham.es](https://moham.es)
+Mohamed - [moham.es](https://moham.es)

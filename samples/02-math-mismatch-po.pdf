@@ -1,0 +1,65 @@
+%PDF-1.4
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [3 0 R] /Count 1 >>
+endobj
+3 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>
+endobj
+4 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>
+endobj
+5 0 obj
+<< /Length 564 >>
+stream
+BT
+/F1 10 Tf
+48 760 Td
+14 TL
+(PURCHASE ORDER \(SYNTHETIC SAMPLE - INTENTIONAL MATH MISMATCH\)) Tj
+T*
+(PO_NUMBER: PO-2026-8842) Tj
+T*
+(SUPPLIER: Apex Components GmbH) Tj
+T*
+(CUSTOMER: Iberian Retail Ops Ltd.) Tj
+T*
+(ISSUE_DATE: 2026-12-19) Tj
+T*
+(CURRENCY: EUR) Tj
+T*
+(OCR_CONFIDENCE: 0.94) Tj
+T*
+() Tj
+T*
+(LINE ITEMS:) Tj
+T*
+(- AP-102 | Stainless Mounting Bracket | qty=5 | unit=40.00 | total=200.00) Tj
+T*
+(- AP-309 | DIN Rail Power Supply 24V | qty=2 | unit=120.00 | total=240.00) Tj
+T*
+() Tj
+T*
+(SUBTOTAL: 440.00) Tj
+T*
+(TAX: 92.40) Tj
+T*
+(TOTAL: 580.00) Tj
+ET
+endstream
+endobj
+xref
+0 6
+0000000000 65535 f 
+0000000009 00000 n 
+0000000058 00000 n 
+0000000115 00000 n 
+0000000241 00000 n 
+0000000309 00000 n 
+trailer
+<< /Size 6 /Root 1 0 R >>
+startxref
+923
+%%EOF

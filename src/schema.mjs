@@ -1,6 +1,5 @@
 /**
- * Strict Purchase Order / Invoice Schema Validator + Arithmetic Reconciliation.
- * Prevents silent LLM hallucinations from ever reaching an ERP or CRM.
+ * Purchase order / invoice JSON schema validator with integer-cent math reconciliation.
  */
 
 const ALLOWED_CURRENCIES = new Set(['EUR', 'USD', 'GBP']);
@@ -36,7 +35,7 @@ export function validateOrderPayload(payload, options = {}) {
 
   const confidence = Number(payload.confidence_score);
   if (!Number.isFinite(confidence) || confidence < 0 || confidence > 1) {
-    errors.push(`Invalid "confidence_score": expected a number between 0 and 1.`);
+    errors.push('Invalid "confidence_score": expected a number between 0 and 1.');
   } else if (confidence < minConfidence) {
     errors.push(`Confidence score ${confidence.toFixed(2)} is below threshold ${minConfidence.toFixed(2)} (requires human review).`);
   }
@@ -80,7 +79,7 @@ export function validateOrderPayload(payload, options = {}) {
         const reportedCents = roundCents(lineTotal);
         if (Math.abs(expectedCents - reportedCents) > 1) {
           errors.push(
-            `${prefix} math mismatch: ${qty} × ${unitPrice.toFixed(2)} = ${(expectedCents / 100).toFixed(2)}, but extracted line_total is ${lineTotal.toFixed(2)}.`
+            `${prefix} math mismatch: ${qty} * ${unitPrice.toFixed(2)} = ${(expectedCents / 100).toFixed(2)}, got ${lineTotal.toFixed(2)}.`
           );
         }
         computedSubtotalCents += reportedCents;
@@ -103,7 +102,7 @@ export function validateOrderPayload(payload, options = {}) {
     errors.push('Field "subtotal" must be numeric.');
   } else if (normalizedItems.length > 0 && Math.abs(computedSubtotalCents - reportedSubtotalCents) > 1) {
     errors.push(
-      `Subtotal mismatch: sum of line items is ${(computedSubtotalCents / 100).toFixed(2)}, but extracted subtotal is ${(reportedSubtotalCents / 100).toFixed(2)}.`
+      `Subtotal mismatch: line items sum to ${(computedSubtotalCents / 100).toFixed(2)}, got ${(reportedSubtotalCents / 100).toFixed(2)}.`
     );
   }
 
@@ -117,7 +116,7 @@ export function validateOrderPayload(payload, options = {}) {
     const expectedTotalCents = reportedSubtotalCents + reportedTaxCents;
     if (Math.abs(expectedTotalCents - reportedTotalCents) > 1) {
       errors.push(
-        `Total mismatch: subtotal (${(reportedSubtotalCents / 100).toFixed(2)}) + tax (${(reportedTaxCents / 100).toFixed(2)}) = ${(expectedTotalCents / 100).toFixed(2)}, but extracted total is ${(reportedTotalCents / 100).toFixed(2)}.`
+        `Total mismatch: subtotal (${(reportedSubtotalCents / 100).toFixed(2)}) + tax (${(reportedTaxCents / 100).toFixed(2)}) = ${(expectedTotalCents / 100).toFixed(2)}, got ${(reportedTotalCents / 100).toFixed(2)}.`
       );
     }
   }

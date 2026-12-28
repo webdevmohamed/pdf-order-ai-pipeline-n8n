@@ -12,17 +12,17 @@
       "name": "1. Webhook / Email PDF Ingest",
       "type": "n8n-nodes-base.webhook",
       "typeVersion": 2,
-      "position": [220, 300]
+      "position": [180, 300]
     },
     {
       "parameters": {
-        "jsCode": "const crypto = require('crypto');\nconst item = $input.first().json;\nconst key = crypto.createHash('sha256').update(`${item.messageId || ''}::${item.filename || ''}::${item.rawText || ''}`).digest('hex');\nreturn [{ json: { ...item, idempotency_key: key } }];"
+        "jsCode": "const crypto = require('crypto');\nconst item = $input.first().json;\nconst payload = item.pdfBase64 || item.rawText || '';\nconst key = crypto.createHash('sha256').update(`${item.messageId || ''}::${item.filename || ''}::${payload}`).digest('hex');\nreturn [{ json: { ...item, idempotency_key: key } }];"
       },
       "id": "node-idempotency-hash",
       "name": "2. Compute SHA-256 Idempotency Key",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
-      "position": [460, 300]
+      "position": [420, 300]
     },
     {
       "parameters": {
@@ -36,22 +36,43 @@
       "name": "3. Check Duplicate in Postgres",
       "type": "n8n-nodes-base.postgres",
       "typeVersion": 2.5,
-      "position": [700, 300]
+      "alwaysOutputData": true,
+      "position": [660, 300]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "boolean": [
+            {
+              "value1": "={{ Boolean($json.id) }}",
+              "value2": true
+            }
+          ]
+        }
+      },
+      "id": "node-if-duplicate",
+      "name": "4. Already Processed?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [900, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "const orig = $('2. Compute SHA-256 Idempotency Key').first().json;\nreturn [{ json: { status: 'duplicate_skipped', idempotency_key: orig.idempotency_key } }];"
+      },
+      "id": "node-return-duplicate",
+      "name": "4A. Skip Duplicate Safely",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1140, 140]
     },
     {
       "parameters": {
         "method": "POST",
-        "url": "https://api.anthropic.com/v1/messages",
-        "sendHeaders": true,
-        "headerParameters": {
-          "parameters": [
-            { "name": "x-api-key", "value": "={{ $env.ANTHROPIC_API_KEY }}" },
-            { "name": "anthropic-version", "value": "2023-06-01" }
-          ]
-        },
+        "url": "={{ ($env.WORKER_BASE_URL || 'http://validator-worker:3001') + '/ingest' }}",
         "sendBody": true,
         "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify({ model: $env.ANTHROPIC_MODEL || 'claude-sonnet-4-5-20250929', max_tokens: 1200, temperature: 0, system: 'Extract strict Purchase Order JSON with confidence_score, line_items, subtotal, tax, and total.', messages: [{ role: 'user', content: $json.rawText }] }) }}",
+        "jsonBody": "={{ JSON.stringify({ messageId: $('2. Compute SHA-256 Idempotency Key').first().json.messageId, senderEmail: $('2. Compute SHA-256 Idempotency Key').first().json.senderEmail, filename: $('2. Compute SHA-256 Idempotency Key').first().json.filename, pdfBase64: $('2. Compute SHA-256 Idempotency Key').first().json.pdfBase64, rawText: $('2. Compute SHA-256 Idempotency Key').first().json.rawText }) }}",
         "options": {
           "retry": {
             "maxTries": 3,
@@ -59,72 +80,57 @@
           }
         }
       },
-      "id": "node-claude-extract",
-      "name": "4. Claude Structured Extraction (3x Retry)",
+      "id": "node-worker-ingest",
+      "name": "5. Extract & Reconcile (Validator Worker)",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
-      "position": [960, 300]
-    },
-    {
-      "parameters": {
-        "jsCode": "const raw = JSON.parse($json.content[0].text);\nconst sumItems = (raw.line_items || []).reduce((acc, i) => acc + Math.round(i.line_total * 100), 0);\nconst subtotalCents = Math.round((raw.subtotal || 0) * 100);\nconst taxCents = Math.round((raw.tax || 0) * 100);\nconst totalCents = Math.round((raw.total || 0) * 100);\nconst errors = [];\nif (!raw.po_number) errors.push('Missing po_number');\nif ((raw.confidence_score || 0) < 0.85) errors.push('Low confidence score');\nif (Math.abs(sumItems - subtotalCents) > 1) errors.push('Line items sum != subtotal');\nif (Math.abs(subtotalCents + taxCents - totalCents) > 1) errors.push('Subtotal + tax != total');\nreturn [{ json: { valid: errors.length === 0, errors, extracted: raw } }];"
-      },
-      "id": "node-validate-reconcile",
-      "name": "5. Schema & Arithmetic Reconciliation",
-      "type": "n8n-nodes-base.code",
-      "typeVersion": 2,
-      "position": [1220, 300]
+      "position": [1140, 380]
     },
     {
       "parameters": {
         "conditions": {
-          "boolean": [
+          "string": [
             {
-              "value1": "={{ $json.valid }}",
-              "value2": true
+              "value1": "={{ $json.status }}",
+              "operation": "equals",
+              "value2": "processed"
             }
           ]
         }
       },
       "id": "node-route-valid",
-      "name": "6. Valid Extraction?",
+      "name": "6. Validation Passed?",
       "type": "n8n-nodes-base.if",
       "typeVersion": 2,
-      "position": [1460, 300]
+      "position": [1400, 380]
     },
     {
       "parameters": {
-        "method": "POST",
-        "url": "={{ $env.ERP_WEBHOOK_URL }}",
-        "sendBody": true,
-        "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify($json.extracted) }}",
-        "options": {
-          "retry": {
-            "maxTries": 3,
-            "waitBetweenTries": 3000
-          }
+        "operation": "executeQuery",
+        "query": "WITH doc AS (INSERT INTO processed_documents (idempotency_key, sender_email, filename, status, confidence_score, provider) VALUES ($1, $2, $3, 'processed', $4, $5) ON CONFLICT (idempotency_key) DO NOTHING RETURNING id) INSERT INTO order_extractions (document_id, po_number, supplier_name, customer_name, issue_date, currency, subtotal_cents, tax_cents, total_cents, payload_json, erp_sync_status, erp_reference_id) SELECT id, $6, $7, $8, $9::date, $10, $11, $12, $13, $14::jsonb, 'synced', $15 FROM doc;",
+        "additionalFields": {
+          "queryReplacement": "={{ [$json.idempotencyKey, $('2. Compute SHA-256 Idempotency Key').first().json.senderEmail || 'unknown', $json.filename, $json.order.confidence_score, $json.provider, $json.order.po_number, $json.order.supplier_name, $json.order.customer_name, $json.order.issue_date, $json.order.currency, $json.order.subtotal_cents, $json.order.tax_cents, $json.order.total_cents, JSON.stringify($json.order), $json.erpReferenceId] }}"
         }
       },
-      "id": "node-erp-sync",
-      "name": "7A. Push Normalized Order to ERP",
-      "type": "n8n-nodes-base.httpRequest",
-      "typeVersion": 4.2,
-      "position": [1720, 200]
+      "id": "node-pg-save-order",
+      "name": "7A. Persist Audit & Order in Postgres",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [1660, 260]
     },
     {
       "parameters": {
-        "method": "POST",
-        "url": "={{ $env.SLACK_ALERT_WEBHOOK_URL }}",
-        "sendBody": true,
-        "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify({ text: 'Order routed to DLQ for human review: ' + $json.errors.join('; ') }) }}"
+        "operation": "executeQuery",
+        "query": "INSERT INTO dead_letter_queue (idempotency_key, filename, failure_stage, error_summary, validation_errors, raw_extraction, alert_sent) VALUES ($1, $2, $3, $4, $5::jsonb, $6::jsonb, TRUE);",
+        "additionalFields": {
+          "queryReplacement": "={{ [$json.idempotencyKey, $json.filename, $json.stage || 'validation', ($json.errors || []).join('; '), JSON.stringify($json.errors || []), JSON.stringify($json.rawExtraction || null)] }}"
+        }
       },
-      "id": "node-slack-dlq",
-      "name": "7B. Route to DLQ + Slack Exception Alert",
-      "type": "n8n-nodes-base.httpRequest",
-      "typeVersion": 4.2,
-      "position": [1720, 420]
+      "id": "node-pg-save-dlq",
+      "name": "7B. Persist Exception in DLQ",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [1660, 500]
     }
   ],
   "connections": {
@@ -135,18 +141,21 @@
       "main": [[{ "node": "3. Check Duplicate in Postgres", "type": "main", "index": 0 }]]
     },
     "3. Check Duplicate in Postgres": {
-      "main": [[{ "node": "4. Claude Structured Extraction (3x Retry)", "type": "main", "index": 0 }]]
+      "main": [[{ "node": "4. Already Processed?", "type": "main", "index": 0 }]]
     },
-    "4. Claude Structured Extraction (3x Retry)": {
-      "main": [[{ "node": "5. Schema & Arithmetic Reconciliation", "type": "main", "index": 0 }]]
-    },
-    "5. Schema & Arithmetic Reconciliation": {
-      "main": [[{ "node": "6. Valid Extraction?", "type": "main", "index": 0 }]]
-    },
-    "6. Valid Extraction?": {
+    "4. Already Processed?": {
       "main": [
-        [{ "node": "7A. Push Normalized Order to ERP", "type": "main", "index": 0 }],
-        [{ "node": "7B. Route to DLQ + Slack Exception Alert", "type": "main", "index": 0 }]
+        [{ "node": "4A. Skip Duplicate Safely", "type": "main", "index": 0 }],
+        [{ "node": "5. Extract & Reconcile (Validator Worker)", "type": "main", "index": 0 }]
+      ]
+    },
+    "5. Extract & Reconcile (Validator Worker)": {
+      "main": [[{ "node": "6. Validation Passed?", "type": "main", "index": 0 }]]
+    },
+    "6. Validation Passed?": {
+      "main": [
+        [{ "node": "7A. Persist Audit & Order in Postgres", "type": "main", "index": 0 }],
+        [{ "node": "7B. Persist Exception in DLQ", "type": "main", "index": 0 }]
       ]
     }
   },
